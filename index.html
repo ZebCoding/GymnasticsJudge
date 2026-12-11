@@ -273,6 +273,7 @@
       FINISHED: 'finished'    // After bow, routine complete (no more deductions)
     };
     let routineState = ROUTINE_STATES.WAITING;
+    let cameraInitializationPromise;
     
     // Ground contact detection for intelligent deduction logic
     let hasEverBeenAirborne = false; // Has gymnast ever had both feet off ground?
@@ -312,6 +313,20 @@
     console.log('🎥 Requesting camera access...');
     
     async function initializeCamera() {
+      if (mediaStream) return true;
+
+      if (!cameraInitializationPromise) {
+        cameraInitializationPromise = requestCameraAccess();
+      }
+
+      try {
+        return await cameraInitializationPromise;
+      } finally {
+        cameraInitializationPromise = null;
+      }
+    }
+
+    async function requestCameraAccess() {
       const constraints = [
         // Try high quality first
         { 
@@ -388,7 +403,7 @@
             console.log('🎥 Video is actively playing - pose detection should start soon');
           });
           
-          return; // Success - exit the loop
+          return true; // Success - exit the loop
           
         } catch (err) {
           console.warn(`⚠️ Camera option ${i + 1} failed:`, err.message);
@@ -399,6 +414,8 @@
           }
         }
       }
+
+      return false;
     }
     
     initializeCamera();
@@ -1595,8 +1612,20 @@
     }
 
     // Start routine - now activates gesture detection mode
-    startBtn.addEventListener('click', () => {
-      if (!mediaStream) return alert("Camera not ready yet");
+    startBtn.addEventListener('click', async () => {
+      if (!mediaStream) {
+        startBtn.disabled = true;
+        startBtn.textContent = 'Starting Camera...';
+        const cameraReady = await initializeCamera();
+        startBtn.disabled = false;
+        startBtn.textContent = 'Ready for Routine';
+
+        if (!cameraReady || !mediaStream) {
+          poseStatus.textContent = 'Pose: Allow camera access to start';
+          poseStatus.style.color = '#ff5722';
+          return;
+        }
+      }
 
       // Transition to SETUP state - waiting for salute (no deductions yet)
       routineState = ROUTINE_STATES.SETUP;
@@ -1611,7 +1640,7 @@
       startBtn.textContent = 'Waiting for Salute...';
       startBtn.disabled = true;
       
-      poseStatus.textContent = 'Ready - Waiting for Salute';
+      poseStatus.textContent = 'Ready - Raise one arm to salute';
       poseStatus.style.color = '#ff9800';
       
       console.log('Gesture detection activated - raise one arm to salute and start routine');

@@ -7,6 +7,8 @@ https://zebcoding.github.io/GymnasticsJudge
 
 `index.html` is the browser-only judge served by GitHub Pages. It performs judging in the browser and needs camera permission.
 
+Allow camera access, click **Ready for Routine**, then raise one arm to salute and begin the routine.
+
 `index_backend.html` is the alternate frontend that sends pose data to the local Python API at `http://localhost:8000/api`.
 
 ## Backend
