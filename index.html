@@ -303,9 +303,8 @@
     // Gesture detection
     let waitingForSalute = false;
     let waitingForBow = false;
-    let gestureHoldFrames = 0; // Still used for salute
-    // Salute detection - simplified to immediate trigger
-    const SALUTE_CONFIRM_FRAMES = 1; // Immediate salute detection
+    let gestureHoldFrames = 0;
+    const SALUTE_CONFIRM_FRAMES = 8;
 
     // Get camera and start pose detection immediately with fallback options
     console.log('🎥 Requesting camera access...');
@@ -451,17 +450,44 @@
     }
     
     function detectSalute(landmarks) {
-      // Only the raised arm's shoulder and wrist need to be visible.
+      const nose = landmarks[0];
       const leftShoulder = landmarks[11], rightShoulder = landmarks[12];
+      const leftElbow = landmarks[13], rightElbow = landmarks[14];
       const leftWrist = landmarks[15], rightWrist = landmarks[16];
 
       const isVisible = (landmark) =>
-        landmark && (landmark.visibility === undefined || landmark.visibility >= 0.35);
-      const armRaised = (shoulder, wrist) =>
-        isVisible(shoulder) && isVisible(wrist) && wrist.y < shoulder.y - 0.04;
+        landmark && (landmark.visibility === undefined || landmark.visibility >= 0.5);
+      if (!isVisible(nose)) return false;
 
-      const leftRaised = armRaised(leftShoulder, leftWrist);
-      const rightRaised = armRaised(rightShoulder, rightWrist);
+      const horizontalScale = video.videoWidth > 0 && video.videoHeight > 0
+        ? video.videoWidth / video.videoHeight
+        : 1;
+      const armRaisedStraight = (shoulder, elbow, wrist) => {
+        if (![shoulder, elbow, wrist].every(isVisible)) return false;
+
+        const verticalRise = shoulder.y - wrist.y;
+        if (verticalRise < 0.18 || wrist.y > nose.y - 0.04 || elbow.y > shoulder.y - 0.02) {
+          return false;
+        }
+
+        const wristOffsetX = (wrist.x - shoulder.x) * horizontalScale;
+        if (Math.abs(wristOffsetX) > verticalRise * 0.55) return false;
+
+        const upperArmX = (shoulder.x - elbow.x) * horizontalScale;
+        const upperArmY = shoulder.y - elbow.y;
+        const forearmX = (wrist.x - elbow.x) * horizontalScale;
+        const forearmY = wrist.y - elbow.y;
+        const armLengthProduct = Math.hypot(upperArmX, upperArmY) *
+          Math.hypot(forearmX, forearmY);
+        if (armLengthProduct === 0) return false;
+
+        const straightness = (upperArmX * forearmX + upperArmY * forearmY) /
+          armLengthProduct;
+        return straightness <= -0.9;
+      };
+
+      const leftRaised = armRaisedStraight(leftShoulder, leftElbow, leftWrist);
+      const rightRaised = armRaisedStraight(rightShoulder, rightElbow, rightWrist);
       return leftRaised || rightRaised;
     }
     
@@ -766,7 +792,7 @@
         
         if (isSaluting) {
           gestureHoldFrames++;
-          poseStatus.textContent = `Salute detected... ${Math.round(100 * gestureHoldFrames / SALUTE_CONFIRM_FRAMES)}%`;
+          poseStatus.textContent = `Hold salute... ${Math.round(100 * gestureHoldFrames / SALUTE_CONFIRM_FRAMES)}%`;
           poseStatus.style.color = '#4caf50';
           console.log(`👋 SALUTE PROGRESS ${gestureHoldFrames}/${SALUTE_CONFIRM_FRAMES}`);
           if (gestureHoldFrames >= SALUTE_CONFIRM_FRAMES) {
@@ -775,7 +801,7 @@
           }
         } else {
           gestureHoldFrames = 0;
-          poseStatus.textContent = 'Ready - Waiting for Salute (raise one arm)';
+          poseStatus.textContent = 'Ready - Raise one straight arm overhead and hold';
           poseStatus.style.color = '#ff9800';
         }
       } else if (routineState === ROUTINE_STATES.ACTIVE && waitingForBow) {
@@ -1637,10 +1663,10 @@
       startBtn.textContent = 'Waiting for Salute...';
       startBtn.disabled = true;
       
-      poseStatus.textContent = 'Ready - Raise one arm to salute';
+      poseStatus.textContent = 'Ready - Raise one straight arm overhead and hold';
       poseStatus.style.color = '#ff9800';
       
-      console.log('Gesture detection activated - raise one arm to salute and start routine');
+      console.log('Gesture detection activated - raise one straight arm overhead and hold to start');
       // Pose detection is already running continuously
     });
 
