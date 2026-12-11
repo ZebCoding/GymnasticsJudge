@@ -3,6 +3,12 @@ Realtime judging for gymnastics.
 
 https://zebcoding.github.io/GymnasticsJudge
 
+## GitHub Pages app
+
+`index.html` is the browser-only judge served by GitHub Pages. It performs judging in the browser and needs camera permission.
+
+`index_backend.html` is the alternate frontend that sends pose data to the local Python API at `http://localhost:8000/api`.
+
 ## Backend
 
 The Python API is split by responsibility:
