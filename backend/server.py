@@ -1,8 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import List, Dict, Optional
-from gymnastics_judge import GymnasticsJudge, Deduction
+from gymnastics_judge import GymnasticsJudge
+from schemas import LandmarkRequest, ProcessResponse
 
 app = FastAPI(title="Gymnastics Judge API")
 
@@ -16,17 +15,6 @@ app.add_middleware(
 )
 
 judge = GymnasticsJudge()
-
-class LandmarkRequest(BaseModel):
-    landmarks: List[Dict]
-
-class ProcessResponse(BaseModel):
-    pose_status: str
-    score: float
-    circle_count: int
-    routine_state: str
-    deductions: List[Dict]
-    events: List[str]
 
 @app.post("/api/process-frame", response_model=ProcessResponse)
 async def process_frame(request: LandmarkRequest):
