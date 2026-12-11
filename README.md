@@ -9,6 +9,8 @@ https://zebcoding.github.io/GymnasticsJudge
 
 Allow camera access, click **Ready for Routine**, then raise one arm straight overhead and hold briefly to begin the routine.
 
+The circle counter tracks full rotations of the gymnast's legs around the mushroom; side-to-side swings alone do not count.
+
 `index_backend.html` is the alternate frontend that sends pose data to the local Python API at `http://localhost:8000/api`.
 
 ## Backend

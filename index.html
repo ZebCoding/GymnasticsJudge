@@ -244,11 +244,6 @@
     let routineStarted = false;
     let circleCount = 0; // Count of completed circles
     
-    // Circle detection variables
-    let lastAngle = null; // Track body angle relative to apparatus
-    let totalRotation = 0; // Accumulated rotation in degrees
-    let lastValidPositionTime = 0; // Track last time we had valid position data
-    
     // Circle-based deduction system (realistic gymnastics judging)
     let currentCircleStartTime = 0; // When current circle started
     let currentCircleWorstBending = 0; // Worst bending violation in current circle (0.0-0.3)
@@ -1058,238 +1053,120 @@
     }
     
     function detectCircles(landmarks) {
-      if (routineState !== ROUTINE_STATES.ACTIVE) {
-        if (Math.random() < 0.01) {
-          console.log(`🚫 Circle detection blocked - routine state: ${routineState}`);
-        }
-        return;
-      }
-      // SIMPLIFIED - no airborne requirement, just count circles during active routine
-      
-      // Get required landmarks for mushroom-center and foot tracking
+      if (routineState !== ROUTINE_STATES.ACTIVE) return;
+
       const leftWrist = landmarks[15], rightWrist = landmarks[16];
+      const leftShoulder = landmarks[11], rightShoulder = landmarks[12];
+      const leftHip = landmarks[23], rightHip = landmarks[24];
       const leftAnkle = landmarks[27], rightAnkle = landmarks[28];
-      
-      if (!leftAnkle || !rightAnkle) {
-        if (Math.random() < 0.02) {
-          console.log(`🚫 Circle detection - missing foot landmarks, skipping frame but preserving tracking`);
-        }
-        // Skip this frame but don't reset circle tracking state
-        // This preserves any ongoing circle sequence when landmarks are temporarily unavailable
-        return;
-      }
-      
+      const isVisible = (landmark) =>
+        landmark && (landmark.visibility === undefined || landmark.visibility >= 0.5);
+      const hasDepth = (landmark) => isVisible(landmark) && Number.isFinite(landmark.z);
+
+      if (!hasDepth(leftAnkle) || !hasDepth(rightAnkle)) return;
+
       const now = performance.now();
       const footCenterX = (leftAnkle.x + rightAnkle.x) / 2;
-      const footCenterY = (leftAnkle.y + rightAnkle.y) / 2;
-      
-      // Initialize mushroom-center detection and foot oscillation tracking
-      if (window.circleDetectionState === undefined) {
-        window.circleDetectionState = {
-          mushroomCenterX: null,
-          mushroomCenterY: null,
-          lastFootPosition: { x: footCenterX, y: footCenterY },
-          oscillationState: 'center', // 'left', 'center', 'right'
-          lastCircleTime: 0,
-          lastCircleCountTime: 0,
-          lastDirectCircleTime: 0,
-          rotationDirection: null, // 'left-right' or 'right-left' - set on first circle
-          pendingCircleStart: null // Track when we start going to one side
-        };
-        
-        // Try to detect mushroom center from initial hand positions
-        if (leftWrist && rightWrist) {
-          window.circleDetectionState.mushroomCenterX = (leftWrist.x + rightWrist.x) / 2;
-          window.circleDetectionState.mushroomCenterY = (leftWrist.y + rightWrist.y) / 2;
-          console.log(`🍄 Mushroom center detected at (${window.circleDetectionState.mushroomCenterX.toFixed(3)}, ${window.circleDetectionState.mushroomCenterY.toFixed(3)})`);
-        }
-        
-        console.log(`🎯 Circle detection initialized - Foot oscillation tracking around mushroom center`);
-      }
-      
-      const state = window.circleDetectionState;
-      
-      // If we don't have mushroom center yet, try to establish it
-      if (state.mushroomCenterX === null && leftWrist && rightWrist) {
-        state.mushroomCenterX = (leftWrist.x + rightWrist.x) / 2;
-        state.mushroomCenterY = (leftWrist.y + rightWrist.y) / 2;
-        console.log(`🍄 Mushroom center established at (${state.mushroomCenterX.toFixed(3)}, ${state.mushroomCenterY.toFixed(3)})`);
-      }
-      
-      // Need mushroom center to proceed
+      const footCenterZ = (leftAnkle.z + rightAnkle.z) / 2;
+      const state = window.circleDetectionState || (window.circleDetectionState = {
+        mushroomCenterX: null,
+        mushroomCenterZ: null,
+        centerSamples: [],
+        centerSampleTime: 0,
+        lastFootAngle: null,
+        accumulatedAngle: 0,
+        lastValidFrameTime: 0
+      });
+
       if (state.mushroomCenterX === null) {
-        if (Math.random() < 0.01) {
-          console.log(`🚫 Circle detection - no mushroom center established yet`);
-        }
-        return;
-      }
-      
-      // Calculate foot position relative to mushroom center
-      const relativeFootX = footCenterX - state.mushroomCenterX;
-      const oscillationThreshold = 0.05; // More sensitive - catch smaller movements
-      
-      // Determine current oscillation position
-      let currentPosition;
-      if (relativeFootX < -oscillationThreshold) {
-        currentPosition = 'left';
-      } else if (relativeFootX > oscillationThreshold) {
-        currentPosition = 'right';
-      } else {
-        currentPosition = 'center';
-      }
-      
-      // Debug foot oscillation occasionally
-      if (Math.random() < 0.05) {
-        console.log(`🔄 Foot tracking - RelativeX: ${relativeFootX.toFixed(3)}, Position: ${currentPosition}, Last: ${state.oscillationState}`);
-      }
-      
-      // Detect complete oscillation cycles: center → left → center → right → center = 1 circle
-      if (currentPosition !== state.oscillationState) {
-        const timeSinceLastChange = (now - state.lastCircleTime) / 1000;
-        
-        // Prevent too rapid state changes
-        if (timeSinceLastChange < 0.2) {
+        // Calibrate from the support pose, not the raised-arm salute or standing pose.
+        if (![leftWrist, rightWrist, leftShoulder, rightShoulder, leftHip, rightHip].every(isVisible) ||
+            !hasDepth(leftWrist) || !hasDepth(rightWrist) ||
+            leftWrist.y < leftShoulder.y - 0.02 ||
+            rightWrist.y < rightShoulder.y - 0.02) {
+          state.centerSamples = [];
           return;
         }
-        
-        console.log(`🔄 Foot oscillation: ${state.oscillationState} → ${currentPosition}`);
-        
-        // Simple circle counting: side → center → side → center = 1 circle
-        // Works for any direction (left-handed or right-handed gymnasts)
-        
-        // Initialize step tracking if not exists
-        if (!state.stepTracking) {
-          state.stepTracking = {
-            sequence: [], // Track the sequence of positions
-            expectedNext: 'side' // What we're expecting next: 'side' or 'center'
-          };
-        }
-        
-        const steps = state.stepTracking.sequence;
-        
-        // Add current position to sequence (avoid duplicates)
-        if (steps.length === 0 || steps[steps.length - 1] !== currentPosition) {
-          steps.push(currentPosition);
-          console.log(`🔄 Circle step: ${currentPosition} (sequence: [${steps.slice(-4).join(' → ')}])`);
-          
-          // Circle detection: Check for complete oscillation patterns with multiple fallback methods
-          let isFullCircle = false;
-          let circlePattern = [];
-          let circleType = '';
-          let step1, step3; // The start and end positions for rotation detection
-          
-          // Method 1: Check for 4-step pattern (most reliable)
-          if (!isFullCircle && steps.length >= 4) {
-            const lastFour = steps.slice(-4);
-            const [s1, s2, s3, s4] = lastFour;
-            
-            if (s2 === 'center' && s4 === 'center' && 
-                ((s1 === 'left' && s3 === 'right') || (s1 === 'right' && s3 === 'left'))) {
-              isFullCircle = true;
-              circlePattern = lastFour;
-              circleType = 'full cycle';
-              step1 = s1;
-              step3 = s3;
-            }
-          }
-          
-          // Method 2: Check for 3-step pattern (through center or direct)
-          if (!isFullCircle && steps.length >= 3) {
-            const lastThree = steps.slice(-3);
-            const [s1, s2, s3] = lastThree;
-            
-            if (((s1 === 'left' && s3 === 'right') || (s1 === 'right' && s3 === 'left'))) {
-              isFullCircle = true;
-              circlePattern = lastThree;
-              circleType = s2 === 'center' ? 'through center' : 'direct side-to-side';
-              step1 = s1;
-              step3 = s3;
-            }
-          }
-          
-          // Method 3: Direct side-to-side (for quick movements that skip center)
-          if (!isFullCircle && steps.length >= 2) {
-            const lastTwo = steps.slice(-2);
-            const [s1, s2] = lastTwo;
-            
-            if (((s1 === 'left' && s2 === 'right') || (s1 === 'right' && s2 === 'left'))) {
-              // Only count this if we haven't seen this pattern recently (prevent spam)
-              const timeSinceLastDirect = (now - (state.lastDirectCircleTime || 0)) / 1000;
-              if (timeSinceLastDirect > 1.0) { // At least 1 second between direct detections
-                isFullCircle = true;
-                circlePattern = lastTwo;
-                circleType = 'direct transition';
-                step1 = s1;
-                step3 = s2;
-                state.lastDirectCircleTime = now;
-              }
-            }
-          }
-          
-          // Method 4: Repeated oscillations (for partial circles on one side)
-          if (!isFullCircle && steps.length >= 6) {
-            // Look for pattern like: right → center → right → center → right → center
-            const lastSix = steps.slice(-6);
-            const [s1, s2, s3, s4, s5, s6] = lastSix;
-            
-            // Check for alternating side-center-side pattern (3 complete oscillations)
-            if (s2 === 'center' && s4 === 'center' && s6 === 'center' &&
-                s1 === s3 && s3 === s5 && (s1 === 'left' || s1 === 'right')) {
-              isFullCircle = true;
-              circlePattern = lastSix;
-              circleType = 'repeated oscillation';
-              step1 = s1;
-              step3 = s1; // Same side
-            }
-          }
-          
-          if (isFullCircle) {
-              const currentRotation = `${step1}-${step3}`;
-              
-              console.log(`🔍 Potential circle detected: ${circlePattern.join(' → ')} (${step1} to ${step3}) - ${circleType}`);
-              console.log(`   Current rotation: ${currentRotation}, Expected: ${state.rotationDirection || 'Learning...'}`);
-              
-              // If this is the first circle, learn the rotation direction
-              if (state.rotationDirection === null) {
-                state.rotationDirection = currentRotation;
-                console.log(`🎯 First circle detected - learned rotation direction: ${currentRotation}`);
-              }
-              
-              // Only count circles that match the learned rotation direction
-              if (currentRotation === state.rotationDirection) {
-                circleCount++;
-                console.log(`🎯 Circle ${circleCount} COMPLETED! Pattern: ${circlePattern.join(' → ')} (${circleType} - matches rotation)`);
-                
-                // Update display
-                circleCountDisplay.textContent = `Circles: ${circleCount}`;
 
-                // For direct transitions, keep more of the sequence to maintain tracking
-                if (circleType === 'direct transition') {
-                  // Keep last position only
-                  steps.length = 0;
-                  steps.push(step3);
-                } else {
-                  // For full patterns, start fresh but keep ending position
-                  steps.length = 0;
-                  steps.push(step3);
-                }
-              } else {
-                console.log(`❌ Circle skipped - wrong rotation direction (${currentRotation} != ${state.rotationDirection})`);
-                // Don't clear the sequence for wrong direction circles, let it continue tracking
-              }
-          }
-          
-          // Limit sequence length to prevent memory issues
-          if (steps.length > 10) {
-            steps.splice(0, steps.length - 5); // Keep last 5 positions
-          }
+        const hipCenterY = (leftHip.y + rightHip.y) / 2;
+        const footCenterY = (leftAnkle.y + rightAnkle.y) / 2;
+        if (footCenterY > hipCenterY + 0.18) {
+          state.centerSamples = [];
+          return;
         }
-        
-        state.oscillationState = currentPosition;
+
+        const candidate = {
+          x: (leftWrist.x + rightWrist.x) / 2,
+          z: (leftWrist.z + rightWrist.z) / 2
+        };
+        const firstSample = state.centerSamples[0];
+        const sampleGap = now - state.centerSampleTime;
+        const candidateDrift = firstSample
+          ? Math.hypot(candidate.x - firstSample.x, candidate.z - firstSample.z)
+          : 0;
+        if (sampleGap > 500 || candidateDrift > 0.08) {
+          state.centerSamples = [];
+        }
+
+        state.centerSamples.push(candidate);
+        state.centerSampleTime = now;
+        if (state.centerSamples.length < 8) return;
+
+        state.mushroomCenterX = state.centerSamples.reduce((sum, point) => sum + point.x, 0) /
+          state.centerSamples.length;
+        state.mushroomCenterZ = state.centerSamples.reduce((sum, point) => sum + point.z, 0) /
+          state.centerSamples.length;
+        state.centerSamples = [];
+        console.log(`🍄 Mushroom center calibrated at (${state.mushroomCenterX.toFixed(3)}, ${state.mushroomCenterZ.toFixed(3)})`);
+        return;
       }
-      
-      // Update last position for next frame
-      state.lastFootPosition = { x: footCenterX, y: footCenterY };
+
+      const relativeFootX = footCenterX - state.mushroomCenterX;
+      const relativeFootZ = footCenterZ - state.mushroomCenterZ;
+      const radius = Math.hypot(relativeFootX, relativeFootZ);
+      const shoulderWidth = hasDepth(leftShoulder) && hasDepth(rightShoulder)
+        ? Math.hypot(leftShoulder.x - rightShoulder.x, leftShoulder.z - rightShoulder.z)
+        : 0;
+      const minimumRadius = Math.max(0.08, shoulderWidth * 0.35);
+      if (radius < minimumRadius) return;
+
+      // Y is vertical; X-Z tracks the legs around the mushroom's vertical axis.
+      const angle = Math.atan2(relativeFootZ, relativeFootX);
+      if (state.lastFootAngle === null) {
+        state.lastFootAngle = angle;
+        state.lastValidFrameTime = now;
+        return;
+      }
+
+      if (now - state.lastValidFrameTime > 1000) {
+        state.accumulatedAngle = 0;
+        state.lastFootAngle = angle;
+        state.lastValidFrameTime = now;
+      } else {
+        // Unwrap frame-to-frame angles so crossing +/-PI doesn't break a full turn.
+        let angleDelta = angle - state.lastFootAngle;
+        if (angleDelta > Math.PI) angleDelta -= Math.PI * 2;
+        if (angleDelta < -Math.PI) angleDelta += Math.PI * 2;
+
+        state.lastFootAngle = angle;
+        state.lastValidFrameTime = now;
+        if (Math.abs(angleDelta) > Math.PI * 0.42) {
+          state.accumulatedAngle = 0;
+        } else if (Math.abs(angleDelta) > Math.PI / 180) {
+          state.accumulatedAngle += angleDelta;
+        }
+      }
+
+      const fullRotation = Math.PI * 2;
+      while (Math.abs(state.accumulatedAngle) >= fullRotation - 1e-6) {
+        const direction = Math.sign(state.accumulatedAngle);
+        state.accumulatedAngle -= direction * fullRotation;
+        circleCount++;
+        console.log(`🎯 Circle ${circleCount} completed around the mushroom`);
+      }
+
+      const progress = Math.min(Math.abs(state.accumulatedAngle) / fullRotation, 0.99);
+      circleCountDisplay.textContent = `Circles: ${(circleCount + progress).toFixed(2)}`;
     }
     
     let lastDeductionTime = 0;
@@ -1459,10 +1336,10 @@
       landingPosition = null;
       lastStepCheckTime = 0;
       
-      // Reset circle detection (new visibility-based system)
+      // Reset angular circle tracking.
       circleCount = 0;
       circleCountDisplay.textContent = 'Circles: 0.00';
-      window.circleDetectionState = undefined; // Reset visibility tracking
+      window.circleDetectionState = undefined;
       
       // Reset simplified deduction tracking
       lastDeductionTime = 0;
@@ -1721,9 +1598,9 @@
       landingPosition = null;
       lastStepCheckTime = 0;
       
-      // Reset circle detection variables (new visibility-based system)
+      // Reset angular circle tracking variables.
       circleCountDisplay.textContent = 'Circles: 0.00';
-      window.circleDetectionState = undefined; // Reset visibility tracking
+      window.circleDetectionState = undefined;
       
       // Reset circle-based deduction tracking
       currentCircleStartTime = 0;
